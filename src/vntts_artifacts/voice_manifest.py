@@ -135,6 +135,10 @@ def _safe_reference_text(reference, index):
     if not isinstance(reference, str) or not reference.strip():
         raise VoiceManifestError(f"Voice entry {index} references must be non-empty strings")
     value = reference.strip()
+    if "\x00" in value:
+        raise VoiceManifestError(
+            f"Voice entry {index} reference must be a safe POSIX-relative path"
+        )
     if "\\" in value:
         raise VoiceManifestError(f"Voice entry {index} reference must use POSIX separators")
     relative = PurePosixPath(value)

@@ -6,6 +6,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from vntts_artifacts.audio import (
     PCM16_MONO_WAV_FORMAT,
@@ -48,6 +49,7 @@ from vntts_artifacts.voice_manifest import (
     VoiceManifestError,
     load_voice_manifest,
     upsert_voice_manifest_entry,
+    validate_voice_manifest,
     write_voice_manifest,
 )
 
@@ -942,6 +944,32 @@ class ContractTest(unittest.TestCase):
 
             with self.assertRaisesRegex(VoiceManifestError, "symlinks"):
                 load_voice_manifest(manifest)
+
+    def test_voice_manifest_rejects_nul_before_publication_or_resolution(self):
+        for field in ("reference", "references"):
+            with self.subTest(field=field), TemporaryDirectory() as directory:
+                reference = "bad\x00.wav"
+                entry = {
+                    "character": "Ada",
+                    "speaker": "ada",
+                    field: [reference] if field == "references" else reference,
+                }
+                document = {"version": 2, "voices": [entry]}
+                with patch("vntts_artifacts.voice_manifest.Path") as filesystem:
+                    for operation in (
+                        lambda: validate_voice_manifest(document),
+                        lambda: upsert_voice_manifest_entry({"voices": []}, entry),
+                        lambda: write_voice_manifest("unused.json", document),
+                    ):
+                        with self.assertRaisesRegex(VoiceManifestError, "safe POSIX-relative"):
+                            operation()
+                    filesystem.assert_not_called()
+                manifest = Path(directory) / "manifest.json"
+                manifest.write_text(json.dumps(document), encoding="utf-8")
+                with patch("vntts_artifacts.voice_manifest._validate_loaded_reference") as resolve:
+                    with self.assertRaisesRegex(VoiceManifestError, "safe POSIX-relative"):
+                        load_voice_manifest(manifest)
+                    resolve.assert_not_called()
 
     def test_integrity_and_slug_helpers_are_stable(self):
         with TemporaryDirectory() as directory:
