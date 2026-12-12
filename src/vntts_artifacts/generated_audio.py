@@ -260,6 +260,9 @@ def _validate_document(document, manifest_path):
             f"metadata says {declared_count}, read {len(raw_entries)}"
         )
 
+    # Callers already resolved the manifest. Bind every entry to that same
+    # directory, even if a parent is replaced while validating the document.
+    root = manifest_path.parent
     entries = []
     identities = set()
     for index, record in enumerate(raw_entries):
@@ -268,7 +271,7 @@ def _validate_document(document, manifest_path):
         line_id = _required_text(record, "line_id", index)
         text_hash = _required_hash(record, "text_sha256", index)
         audio_hash = _required_hash(record, "audio_sha256", index)
-        audio = _audio_path(manifest_path, record.get("audio"), index)
+        audio = _audio_path(root, record.get("audio"), index)
         audio_format = _required_text(record, "audio_format", index)
         if audio_format != PCM16_MONO_WAV_FORMAT:
             raise GeneratedAudioManifestError(
@@ -293,6 +296,8 @@ def _validate_document(document, manifest_path):
                 sample_count=sample_count,
             )
         )
+    if entries and root.resolve() != root:
+        raise GeneratedAudioManifestError("Generated-audio manifest directory changed")
     metadata = {key: value for key, value in document.items() if key != "entries"}
     return metadata, tuple(entries)
 
@@ -302,14 +307,6 @@ def parse_generated_audio_document(path, document):
     path = Path(path).expanduser().resolve()
     _dump_strict_json(document, "document")
     metadata, entries = _validate_document(document, path)
-    manifest_root = Path(path).parent.resolve()
-    for index, entry in enumerate(entries, start=1):
-        try:
-            entry.audio.relative_to(manifest_root)
-        except ValueError as error:
-            raise GeneratedAudioManifestError(
-                f"Generated-audio entry {index} audio must stay within the manifest directory"
-            ) from error
     game = _optional_metadata_text(document, "game")
     language = _optional_metadata_text(document, "language")
     generated_at = _optional_metadata_timestamp(document, "generated_at")
@@ -388,7 +385,7 @@ def _verify_entries(entries):
             raise GeneratedAudioManifestError(f"Generated audio hash does not match: {entry.audio}")
 
 
-def _audio_path(manifest_path, value, index):
+def _audio_path(root, value, index):
     if not isinstance(value, str) or not value.strip():
         raise GeneratedAudioManifestError(f"Generated-audio entry {index} requires audio")
     value = value.strip()
@@ -401,12 +398,10 @@ def _audio_path(manifest_path, value, index):
         raise GeneratedAudioManifestError(
             f"Generated-audio entry {index} audio must be a safe relative path"
         )
-    root = Path(manifest_path).parent.resolve()
-    candidate = root.joinpath(*relative.parts)
-    current = root
+    candidate = root
     for part in relative.parts:
-        current /= part
-        if current.is_symlink():
+        candidate /= part
+        if candidate.is_symlink():
             raise GeneratedAudioManifestError(
                 f"Generated-audio entry {index} audio must stay within the "
                 "manifest directory without symlinks"

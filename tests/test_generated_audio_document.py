@@ -57,7 +57,109 @@ def generated_record(audio, **overrides):
     return record
 
 
+def manifest_document(records):
+    return {
+        **metadata(),
+        "schema": "vntts.generated-audio",
+        "schema_version": 1,
+        "entry_count": len(records),
+        "entries": records,
+    }
+
+
 class GeneratedAudioDocumentTest(unittest.TestCase):
+    def test_loaders_resolve_each_root_once_and_keep_missing_wavs_in_its_manifest(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            fixture = root / "fixture.wav"
+            fixture.write_bytes(b"fixture")
+            records = [
+                {
+                    **generated_record(fixture, line_id=f"line:{index}"),
+                    "audio": f"clips/line-{index}.wav",
+                }
+                for index in range(3)
+            ]
+            paths = [root / name / "generated.json" for name in ("first", "second")]
+            for path in paths:
+                path.parent.mkdir()
+                path.write_text(json.dumps(manifest_document(records)))
+            resolve = Path.resolve
+            for load in (load_generated_audio_document, GeneratedAudioIndex.load):
+                for path in paths:
+                    root_resolutions = []
+
+                    def observe_resolution(candidate, *args, **kwargs):
+                        if candidate == path.parent:
+                            root_resolutions.append(candidate)
+                        return resolve(candidate, *args, **kwargs)
+
+                    with (
+                        self.subTest(loader=load, root=path.parent.name),
+                        patch.object(Path, "resolve", observe_resolution),
+                    ):
+                        loaded = load(path)
+                    self.assertEqual(
+                        [entry.audio for entry in loaded.entries],
+                        [path.parent / record["audio"] for record in records],
+                    )
+                    self.assertTrue(all(not entry.audio.exists() for entry in loaded.entries))
+                    self.assertLessEqual(len(root_resolutions), 1)
+
+    def test_rejects_manifest_root_redirected_after_resolving_the_last_audio(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "archive"
+            root.mkdir()
+            audio = root / "line.wav"
+            audio.write_bytes(b"fixture")
+            document = manifest_document([generated_record(audio)])
+            moved = root.with_name("moved")
+            resolve = Path.resolve
+
+            def redirect_after_resolution(candidate, *args, **kwargs):
+                resolved = resolve(candidate, *args, **kwargs)
+                if candidate == audio:
+                    root.rename(moved)
+                    try:
+                        root.symlink_to(moved, target_is_directory=True)
+                    except (OSError, NotImplementedError) as error:
+                        self.skipTest(f"Symlinks are unavailable: {error}")
+                return resolved
+
+            with (
+                patch.object(Path, "resolve", redirect_after_resolution),
+                self.assertRaisesRegex(GeneratedAudioManifestError, "directory changed"),
+            ):
+                parse_generated_audio_document(root / "generated.json", document)
+
+    def test_loaders_check_file_and_directory_symlinks_after_a_safe_entry(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            clips = root / "clips"
+            clips.mkdir()
+            audio = clips / "line.wav"
+            audio.write_bytes(b"fixture")
+            linked_file = clips / "linked.wav"
+            linked_directory = root / "linked-clips"
+            try:
+                linked_file.symlink_to(audio)
+                linked_directory.symlink_to(clips, target_is_directory=True)
+            except (OSError, NotImplementedError) as error:
+                self.skipTest(f"Symlinks are unavailable: {error}")
+            path = root / "generated.json"
+            for load in (load_generated_audio_document, GeneratedAudioIndex.load):
+                for linked in ("clips/linked.wav", "linked-clips/line.wav"):
+                    records = [
+                        {**generated_record(audio), "audio": "clips/line.wav"},
+                        {**generated_record(audio, line_id="line:2"), "audio": linked},
+                    ]
+                    path.write_text(json.dumps(manifest_document(records)))
+                    with (
+                        self.subTest(loader=load, audio=linked),
+                        self.assertRaisesRegex(GeneratedAudioManifestError, "symlink"),
+                    ):
+                        load(path)
+
     def test_in_memory_parser_matches_loader_without_reading_files(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
