@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import wave
 from array import array
 from dataclasses import dataclass
@@ -28,10 +27,22 @@ class Pcm16MonoWavInfo:
     peak: float
 
 
-def read_pcm16_mono_wav(
+def _pcm16_peak(frames: bytes) -> float:
+    if not frames:
+        return 0.0
+    try:
+        import numpy as np
+    except ImportError:
+        return max(map(abs, memoryview(frames).cast("h"))) / 32768
+
+    values = np.frombuffer(frames, dtype=np.int16)
+    # Negate in Python so -32768 has magnitude 32768 without an int16 overflow.
+    return max(-int(values.min()), int(values.max())) / 32768
+
+
+def _read_pcm16_frames(
     path: str | PathLike[str] | BinaryIO,
-) -> tuple[array[int], Pcm16MonoWavInfo]:
-    """Read PCM16 mono samples from a path or a caller-owned binary stream."""
+) -> tuple[bytes, Pcm16MonoWavInfo]:
     try:
         with wave.open(
             str(Path(path)) if isinstance(path, (str, PathLike)) else path, "rb"
@@ -42,6 +53,7 @@ def read_pcm16_mono_wav(
                 raise Pcm16MonoWavError("expected mono 16-bit PCM WAV")
             sample_rate = source.getframerate()
             sample_count = source.getnframes()
+            # wave converts PCM frames to native byte order on read and back on write.
             content = source.readframes(sample_count)
     except Pcm16MonoWavError:
         raise
@@ -50,27 +62,31 @@ def read_pcm16_mono_wav(
 
     if len(content) != sample_count * 2:
         raise Pcm16MonoWavError("WAV sample data is incomplete")
-
-    samples = array("h")
-    samples.frombytes(content)
-    if sys.byteorder != "little":
-        samples.byteswap()
     if sample_rate < 1:
         raise Pcm16MonoWavError("WAV sample rate must be positive")
 
-    peak = max(map(abs, samples), default=0) / 32768
     info = Pcm16MonoWavInfo(
         sample_rate=sample_rate,
         sample_count=sample_count,
         duration_seconds=sample_count / sample_rate,
-        peak=peak,
+        peak=_pcm16_peak(content),
     )
+    return content, info
+
+
+def read_pcm16_mono_wav(
+    path: str | PathLike[str] | BinaryIO,
+) -> tuple[array[int], Pcm16MonoWavInfo]:
+    """Read PCM16 mono samples from a path or a caller-owned binary stream."""
+    frames, info = _read_pcm16_frames(path)
+    samples = array("h")
+    samples.frombytes(frames)
     return samples, info
 
 
 def probe_pcm16_mono_wav(path: str | PathLike[str] | BinaryIO) -> Pcm16MonoWavInfo:
     """Validate a generated-audio WAV and return its technical metadata."""
-    _samples, info = read_pcm16_mono_wav(path)
+    _frames, info = _read_pcm16_frames(path)
     return info
 
 
@@ -102,7 +118,7 @@ def write_pcm16_wav(path, samples, sample_rate):
 
     destination = Path(path)
     clipped = np.clip(values, -1.0, 1.0).astype(np.float32, copy=False)
-    pcm = np.round(clipped * 32767.0).astype("<i2")
+    pcm = np.round(clipped * 32767.0).astype(np.int16)
     with atomic_output_path(destination) as temporary:
         with wave.open(str(temporary), "wb") as output:
             output.setnchannels(1)

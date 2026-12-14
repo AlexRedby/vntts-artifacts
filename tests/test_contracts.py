@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import struct
 import unittest
 import wave
 from dataclasses import dataclass
@@ -541,6 +542,45 @@ class ContractTest(unittest.TestCase):
         self.assertEqual(info.sample_count, 5)
         self.assertEqual(probed, info)
         self.assertAlmostEqual(info.peak, 32767 / 32768)
+
+    def test_pcm16_peak_matches_scalar_with_and_without_numpy(self):
+        for values in (
+            (),
+            (0,),
+            (32,),
+            (-33,),
+            (32767,),
+            (-32768,),
+            (-32768, 32767),
+            (-9, 15, -12),
+        ):
+            with self.subTest(values=values):
+                with io.BytesIO() as stream:
+                    with wave.open(stream, "wb") as output:
+                        output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                        output.writeframes(struct.pack(f"={len(values)}h", *values))
+                    payload = stream.getvalue()
+                samples, info = read_pcm16_mono_wav(io.BytesIO(payload))
+                self.assertEqual(tuple(samples), values)
+                self.assertEqual(info.peak, max(map(abs, values), default=0) / 32768)
+                self.assertIs(type(info.peak), float)
+                with patch.dict("sys.modules", {"numpy": None}):
+                    self.assertEqual(read_pcm16_mono_wav(io.BytesIO(payload)), (samples, info))
+
+    def test_pcm16_probe_uses_the_frame_buffer_without_copying_samples(self):
+        import numpy as np
+
+        with io.BytesIO() as stream:
+            with wave.open(stream, "wb") as output:
+                output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                output.writeframes(struct.pack("=hh", -32768, 32767))
+            stream.seek(0)
+            with (
+                patch("vntts_artifacts.audio.array", side_effect=AssertionError),
+                patch.object(np, "frombuffer", wraps=np.frombuffer) as view,
+            ):
+                self.assertEqual(probe_pcm16_mono_wav(stream).peak, 1.0)
+                view.assert_called_once_with(struct.pack("=hh", -32768, 32767), dtype=np.int16)
 
     def test_pcm16_wav_borrowed_inputs_match_paths_and_stay_open(self):
         with TemporaryDirectory() as directory:
