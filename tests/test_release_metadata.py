@@ -12,10 +12,10 @@ class ReleaseMetadataTest(unittest.TestCase):
         package_version = project["project"]["version"]
         changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
 
-        self.assertEqual(package_version, "0.7.4")
+        self.assertEqual(package_version, "0.7.5")
         self.assertEqual(vntts_artifacts.__version__, package_version)
         self.assertNotIn("Unreleased", changelog)
-        self.assertIn(f"## [{package_version}] - 2026-10-09", changelog)
+        self.assertIn(f"## [{package_version}] - 2026-12-20", changelog)
 
 
 if __name__ == "__main__":

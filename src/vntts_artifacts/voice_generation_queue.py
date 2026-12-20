@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from types import MappingProxyType
 
@@ -69,8 +70,18 @@ class VoiceGenerationQueue:
     @classmethod
     def load(cls, path):
         path = Path(path).expanduser().resolve()
+        return cls._read(path, lambda: path.open(encoding="utf-8"))
+
+    @classmethod
+    def from_bytes(cls, path: str | Path, payload: bytes) -> VoiceGenerationQueue:
+        """Parse UTF-8 queue bytes using path as the source identity."""
+        path = Path(path).expanduser().resolve()
+        return cls._read(path, lambda: TextIOWrapper(BytesIO(payload), encoding="utf-8"))
+
+    @classmethod
+    def _read(cls, path, open_stream):
         try:
-            with path.open(encoding="utf-8") as stream:
+            with open_stream() as stream:
                 metadata = json.loads(next(stream))
                 records = [json.loads(row) for row in stream]
         except (OSError, StopIteration, json.JSONDecodeError) as error:

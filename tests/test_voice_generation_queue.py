@@ -97,6 +97,46 @@ class VoiceGenerationQueueTest(unittest.TestCase):
         self.assertEqual(items[0].source_audio_status, "no_audio")
         self.assertEqual(items[0].document["producer_extension"], {"preserved": True})
 
+    def test_from_bytes_preserves_utf8_text_and_accepts_universal_newlines(self):
+        item = queue_item(text="Prêt\u2028à parler.")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / ".." / Path(directory).name / "queue.jsonl"
+            write_voice_generation_queue(path, queue_metadata(), [item])
+            original = path.read_bytes()
+
+            for newline in (b"\n", b"\r\n", b"\r"):
+                with self.subTest(newline=newline):
+                    payload = original.replace(b"\n", newline)
+                    path.write_bytes(payload)
+                    from_disk = VoiceGenerationQueue.load(path)
+                    path.unlink()
+
+                    from_memory = VoiceGenerationQueue.from_bytes(path, payload)
+
+                    self.assertEqual(from_memory, from_disk)
+                    self.assertEqual(from_memory.path, path.resolve())
+                    self.assertEqual(from_memory.items[0].text, item["text"])
+
+    def test_from_bytes_matches_disk_errors_for_invalid_payloads(self):
+        metadata = json.dumps(queue_metadata()).encode("utf-8")
+        cases = (
+            (b"", VoiceGenerationQueueError),
+            (b"{", VoiceGenerationQueueError),
+            (metadata + b"\n{", VoiceGenerationQueueError),
+            (metadata + b"\n{}\n", VoiceGenerationQueueError),
+            (metadata + b"\n\xff", UnicodeDecodeError),
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "queue.jsonl"
+            for payload, expected_error in cases:
+                with self.subTest(payload=payload):
+                    path.write_bytes(payload)
+                    with self.assertRaises(expected_error) as from_disk:
+                        VoiceGenerationQueue.load(path)
+                    with self.assertRaises(expected_error) as from_memory:
+                        VoiceGenerationQueue.from_bytes(path, payload)
+                    self.assertEqual(str(from_memory.exception), str(from_disk.exception))
+
     def test_reader_does_not_resolve_or_trust_machine_local_source_story_path(self):
         item = queue_item()
         with TemporaryDirectory() as directory:

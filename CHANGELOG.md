@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.5] - 2026-12-20
+
+### Added
+
+- `VoiceGenerationQueue.from_bytes(path, payload)` parses caller-owned UTF-8
+  queue bytes with the same validation as the file reader. The resolved path
+  identifies the source queue.
+
 ## [0.7.4] - 2026-10-09
 
 ### Added
