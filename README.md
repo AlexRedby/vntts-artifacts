@@ -1,13 +1,12 @@
 # VNTTS Artifacts
 
 Small Python contracts shared by applications that produce or consume VNTTS
-data. The core is dependency-free; PCM WAV publication has an optional NumPy
-extra.
+data. PCM WAV publication uses the optional NumPy extra.
 
 The package owns versioned artifact formats and delegates generic publication
-and checksum primitives to the separately released `durable-file` package. It
-intentionally excludes OCR, TTS engines, user interfaces, provider integrations,
-and game-specific extraction.
+and checksum operations to [durable-file](https://github.com/AlexRedby/durable-file).
+It excludes OCR, TTS engines, user interfaces, provider integrations, and
+game-specific extraction.
 
 ## Contracts
 
